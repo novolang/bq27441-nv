@@ -159,7 +159,7 @@ board's type waits 66 microseconds after every packet, through the bus.
 
 | Module | What is in it |
 |---|---|
-| `bq27441` | The type `Bq27441`, the trait `Bq27441Port`, `Bq27441Config` and the host-scheduler `Bq27441Host`; the bus framing, the readings, the Control subcommands, the seal, the data memory with its block checksum and the configuration update |
+| `bq27441` | The type `Bq27441`, the trait `Bq27441Port` over devices-nv's `RegPort`, `Bq27441Config` and the host-scheduler `Bq27441Host`; the bus framing, the readings, the Control subcommands, the seal, the data memory with its block checksum and the configuration update |
 
 ## How to choose an entry point
 

@@ -28,7 +28,7 @@
 use std.test
 use core.rt
 use embedded_hal.{ BoardI2c, BoardGpio, I2cBus, GpioOut, AsyncEdge }
-use dev_bus.{ DeviceWiring, DevBytes }
+use dev_bus.{ DeviceWiring, DevBytes, RegPort }
 use dev_power.{ MilliVolts, MilliAmps, MilliAmpHours, RailState, ChargeState, BatteryReading, BatteryCapacity, BatteryHealth, PowerManager, PowerManagerAsync }
 use dev_thermo.{ TempMilliC }
 use dev_id.{ DeviceId, Identifiable }
@@ -305,15 +305,16 @@ struct Dut
     pins: FakePins
     w: DeviceWiring
 
-impl Bq27441Port for Dut
-    fn setup(self) -> Bool [hw]
-        bq27441.i2c_setup(self.bus, self.pins, self.w)
-
+impl RegPort for Dut
     fn read_regs(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
         bq27441.i2c_read_into(self.bus, self.w, reg, n, var dst)
 
     fn write_reg(self, reg: Int, v: Int) -> Bool [hw]
         bq27441.i2c_write(self.bus, self.w, reg, v)
+
+impl Bq27441Port for Dut
+    fn setup(self) -> Bool [hw]
+        bq27441.i2c_setup(self.bus, self.pins, self.w)
 
     fn pause_ms(self, ms: Int) [hw]
         self.bus.delay_ms(ms)
@@ -432,9 +433,9 @@ fn test_a_word_is_read_low_byte_first() [io]
     let c = chip()
     let d = dut(c)
     put(c, 0x04, 3700)
-    test.assert_eq(bq27441.word_read(d, 0x04) ?? -1, 3700)
+    test.assert_eq(d.read_reg16_le(0x04) ?? -1, 3700)
     c.deaf.insert(0x04, 1)
-    test.assert(bq27441.word_read(d, 0x04) == None)
+    test.assert(d.read_reg16_le(0x04) == None)
 
 // ── Control ──────────────────────────────────────────────────────────
 
@@ -1039,3 +1040,11 @@ fn test_the_type_over_the_host_s_board_handles_answers_as_absent_hardware() [io]
     test.assert(not g.rail_enable(0, true))
     test.assert(not g.rail_is_on(0))
     test.assert(g.rail_current(0) == None)
+
+// ── The functions that the register methods replace ──────────────────
+
+@test
+fn test_the_deprecated_register_functions_answer_as_the_methods_do() [io]
+    let c = chip()
+    let d = dut(c)
+    test.assert_eq(bq27441.word_read(d, 0x04), d.read_reg16_le(0x04))

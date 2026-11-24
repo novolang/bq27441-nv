@@ -70,7 +70,7 @@
 
 use core.rt
 use embedded_hal.{ BoardI2c, BoardGpio, I2cBus, GpioOut, AsyncEdge }
-use dev_bus.{ DeviceWiring, DevBytes }
+use dev_bus.{ DeviceWiring, DevBytes, RegPort }
 use dev_power.{ MilliVolts, MilliAmps, MilliAmpHours, RailState, ChargeState, BatteryReading, BatteryCapacity, BatteryHealth, PowerManager, PowerManagerAsync }
 use dev_thermo.{ TempMilliC }
 use dev_id.{ DeviceId, Identifiable }
@@ -245,16 +245,13 @@ struct Bq27441Config
     taper_rate: Int
     opconfig: ?Int
 
-// A bus the part is on.  `setup` makes the bus and the pins ready and
-// answers whether the wiring suits the bus; `read_regs` reads `n`
-// registers from `reg` in one transaction; `write_reg` writes one
-// register as a 1-byte packet; `pause_ms` waits; `irq_level` answers the
-// level of the GPOUT pin.  A port for a board waits `GAP_US` after every
-// packet.
-pub trait Bq27441Port
+// A bus the part is on. `RegPort` is the register access, `read_regs` and
+// `write_reg`, with the register reads and writes built on them; `setup`
+// makes the bus and the pins ready and answers whether the wiring suits
+// the bus; `pause_ms` waits; `irq_level` answers the level of the GPOUT
+// pin. A port for a board waits `GAP_US` after every packet.
+pub trait Bq27441Port: RegPort
     fn setup(self) -> Bool [hw]
-    fn read_regs(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
-    fn write_reg(self, reg: Int, v: Int) -> Bool [hw]
     fn pause_ms(self, ms: Int) [hw]
     fn irq_level(self) -> Int [hw]
 
@@ -284,19 +281,17 @@ pub fn i2c_setup<B: I2cBus, G: GpioOut>(bus: B, gpio: G, w: DeviceWiring) -> Boo
 
 // The level of the GPOUT line on the board, 1 or 0, or -1 for a wiring
 // with no interrupt pin.
-pub fn irq_level_of<G: GpioOut>(gpio: G, w: DeviceWiring) -> Int [hw]
-    let Some(irq) = w.irq else return -1
-    gpio.get(irq)
+pub @deprecated(since = "0.3.0", replace_with = "dev_bus.wiring_irq_level")
+fn irq_level_of<G: GpioOut>(gpio: G, w: DeviceWiring) -> Int [hw]
+    dev_bus.wiring_irq_level(gpio, w)
 
 // ── Words and conversions ────────────────────────────────────────────
 
 // A command's 2-byte word, low byte first, or `None` when the part did not
 // answer.
-pub fn word_read<P: Bq27441Port>(p: P, cmd: Int) -> ?Int [hw]
-    var b: DevBytes = Vec.new()
-    if not p.read_regs(cmd, 2, var b)
-        return None
-    Some((b[1] as Int << 8) | b[0] as Int)
+pub @deprecated(since = "0.3.0", replace_with = "RegPort.read_reg16_le")
+fn word_read<P: Bq27441Port>(p: P, cmd: Int) -> ?Int [hw]
+    p.read_reg16_le(cmd)
 
 // The signed value of a 16-bit word.
 pub fn signed16(raw: Int) -> Int
@@ -354,11 +349,11 @@ pub fn control_send<P: Bq27441Port>(p: P, sub: Int) -> Bool [hw]
 pub fn control_read<P: Bq27441Port>(p: P, sub: Int) -> ?Int [hw]
     if not control_send(p, sub)
         return None
-    word_read(p, CMD_CNTL)
+    p.read_reg16_le(CMD_CNTL)
 
 // The Flags word, or `None`.
 pub fn flags_read<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_FLAGS)
+    p.read_reg16_le(CMD_FLAGS)
 
 // The CONTROL_STATUS word (Table 4-3), or `None`.
 pub fn control_status<P: Bq27441Port>(p: P) -> ?Int [hw]
@@ -420,83 +415,83 @@ pub fn needs_config<P: Bq27441Port>(p: P) -> ?Bool [hw]
 
 // The cell voltage in millivolts, or `None`.
 pub fn voltage_mv<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_VOLT)
+    p.read_reg16_le(CMD_VOLT)
 
 // The cell temperature in millidegrees Celsius, from the sensor
 // OpConfig's TEMPS selects, or `None`.
 pub fn temperature_milli_c<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(t) = word_read(p, CMD_TEMP) else return None
+    let Some(t) = p.read_reg16_le(CMD_TEMP) else return None
     Some(temp_milli_c(t))
 
 // The gauge's internal temperature in millidegrees Celsius, or `None`.
 pub fn internal_temp_milli_c<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(t) = word_read(p, CMD_ITEMP) else return None
+    let Some(t) = p.read_reg16_le(CMD_ITEMP) else return None
     Some(temp_milli_c(t))
 
 // The average current in milliamps, signed: positive into the cell while
 // it charges, negative while it discharges.  Updated once a second.
 pub fn current_ma<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(c) = word_read(p, CMD_AI) else return None
+    let Some(c) = p.read_reg16_le(CMD_AI) else return None
     Some(signed16(c))
 
 // The standby current in milliamps, signed.
 pub fn standby_current_ma<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(c) = word_read(p, CMD_SI) else return None
+    let Some(c) = p.read_reg16_le(CMD_SI) else return None
     Some(signed16(c))
 
 // The maximum load current in milliamps, signed.
 pub fn max_load_current_ma<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(c) = word_read(p, CMD_MLI) else return None
+    let Some(c) = p.read_reg16_le(CMD_MLI) else return None
     Some(signed16(c))
 
 // The average power in milliwatts, signed: negative while discharging.
 pub fn power_mw<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(c) = word_read(p, CMD_AP) else return None
+    let Some(c) = p.read_reg16_le(CMD_AP) else return None
     Some(signed16(c))
 
 // The state of charge in percent, or `None`.  The part holds it to 0
 // to 100.
 pub fn soc_percent<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_SOC)
+    p.read_reg16_le(CMD_SOC)
 
 // The remaining capacity, compensated for load and temperature, in mAh.
 pub fn remaining_mah<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_RM)
+    p.read_reg16_le(CMD_RM)
 
 // The full-charge capacity, compensated, in mAh.
 pub fn full_charge_mah<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_FCC)
+    p.read_reg16_le(CMD_FCC)
 
 // The uncompensated remaining capacity (light load), in mAh.
 pub fn nominal_available_mah<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_NAC)
+    p.read_reg16_le(CMD_NAC)
 
 // The uncompensated full capacity, in mAh.
 pub fn full_available_mah<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_FAC)
+    p.read_reg16_le(CMD_FAC)
 
 // The state of health in percent, 0 to 100 (the low byte of the word), or
 // `None`.  The high byte is the status; `soh_status` reads it.
 pub fn soh_percent<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(w) = word_read(p, CMD_SOH) else return None
+    let Some(w) = p.read_reg16_le(CMD_SOH) else return None
     Some(w & 0xFF)
 
 // The state-of-health status: 0 not valid, 1 instant value ready, 2
 // initial value ready, 3 value ready (Section 4.15), or `None`.
 pub fn soh_status<P: Bq27441Port>(p: P) -> ?Int [hw]
-    let Some(w) = word_read(p, CMD_SOH) else return None
+    let Some(w) = p.read_reg16_le(CMD_SOH) else return None
     Some((w >> 8) & 0xFF)
 
 // The OpConfig word from the extended command (Section 5.1), available
 // sealed, or `None`.  Read as the other commands are, low byte first;
 // NOT VERIFIED against a part.
 pub fn opconfig_read<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_OPCONF)
+    p.read_reg16_le(CMD_OPCONF)
 
 // The Design Capacity from the extended command (Section 5.2), in mAh,
 // available sealed, or `None`.
 pub fn design_capacity_mah<P: Bq27441Port>(p: P) -> ?Int [hw]
-    word_read(p, CMD_DCAP)
+    p.read_reg16_le(CMD_DCAP)
 
 // The measurement `PowerManager.battery` answers: the voltage, the average
 // current, the phase and the state of charge, in four reads (Flags,
@@ -800,10 +795,7 @@ struct Bq27441
     pins: BoardGpio
     w: DeviceWiring
 
-impl Bq27441Port for Bq27441
-    fn setup(self) -> Bool [hw]
-        i2c_setup(self.bus, self.pins, self.w)
-
+impl RegPort for Bq27441
     fn read_regs(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
         let ok = i2c_read_into(self.bus, self.w, reg, n, var dst)
         self.bus.delay_us(GAP_US)
@@ -814,11 +806,15 @@ impl Bq27441Port for Bq27441
         self.bus.delay_us(GAP_US)
         ok
 
+impl Bq27441Port for Bq27441
+    fn setup(self) -> Bool [hw]
+        i2c_setup(self.bus, self.pins, self.w)
+
     fn pause_ms(self, ms: Int) [hw]
         self.bus.delay_ms(ms)
 
     fn irq_level(self) -> Int [hw]
-        irq_level_of(self.pins, self.w)
+        dev_bus.wiring_irq_level(self.pins, self.w)
 
 impl Bq27441
     // The part at `w.addr` on the board's bus, as a board's device table
